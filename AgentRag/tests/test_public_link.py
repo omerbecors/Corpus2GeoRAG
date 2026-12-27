@@ -105,6 +105,25 @@ def test_pipeline_gives_the_place_check_no_llm_when_asked(monkeypatch, vr6_index
     assert seen == [llm if llm_topic_check else None]
 
 
+# --- the graph loads once, however many ask for it at the same moment (twice the memory stops a free host) ----
+
+def test_the_graph_loads_once_when_several_ask_at_the_same_moment(monkeypatch):
+    import threading
+    loads, graphs = [], []
+
+    def slow_load(path=None):
+        loads.append(1)
+        time.sleep(0.2)
+        return object()
+    monkeypatch.setattr(georag_agent.GraphIndex, "load", staticmethod(slow_load))
+    threads = [threading.Thread(target=lambda: graphs.append(georag_agent.get_graph())) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(loads) == 1 and len(graphs) == 5 and len({id(g) for g in graphs}) == 1
+
+
 # --- a free call is given up after FREE_CALL_DEADLINE_S and asked again ----------------------------------
 
 class _Attempt:

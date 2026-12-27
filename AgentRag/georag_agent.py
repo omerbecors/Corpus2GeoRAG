@@ -28,6 +28,7 @@ Follow-ups: pass previous turns back as chat_history=[{"query": ..., "response":
 
 Coordinates are [longitude, latitude] (GeoJSON order) everywhere. Full field list: AgentRag_README.md.
 """
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -50,18 +51,26 @@ __all__ = ["query", "get_source_text", "AgentError", "InvalidRequestError",
            "LLMNotConfiguredError", "LLMRateLimitError", "LLMError"]
 
 _graph: Optional[GraphIndex] = None
+_graph_lock = threading.Lock()
 
 
 def get_graph() -> GraphIndex:
     """The knowledge graph (Graph_n_Geocoding/with_dates/knowledge_graph.json.gz, the graph with dates), loaded
-    on first use and kept for the life of the app (about 15 s and 1.2 GB, once). Restart the app to pick up a
-    new graph. GRAPH_PATH in .env points somewhere else (the graph without dates: .env.example)."""
+    on first use and kept for the life of the app (about 20 s and 1.5 GB, once; measured 2026-12-27). Restart
+    the app to pick up a new graph. GRAPH_PATH in .env points somewhere else (the graph without dates:
+    .env.example).
+
+    Only one load runs at a time. The UI warms the graph up in a thread when the app starts, and a question
+    asked meanwhile waits for that load: a second load beside it would take the memory twice, which a free
+    host doesn't have (PUBLISH_WEB_LINK.md)."""
     global _graph
     if _graph is None:
-        try:
-            _graph = GraphIndex.load()
-        except FileNotFoundError as e:
-            raise AgentError(str(e)) from e
+        with _graph_lock:
+            if _graph is None:
+                try:
+                    _graph = GraphIndex.load()
+                except FileNotFoundError as e:
+                    raise AgentError(str(e)) from e
     return _graph
 
 

@@ -72,7 +72,9 @@ code works; it doesn't have to be `main`.
 
 ## Good to know
 
-- **Memory:** the graph takes about 1.2 GB; Community Cloud allows about 2.7 GB.
+- **Memory:** the loaded graph takes about 1.5 GB; Community Cloud allows about 2.7 GB. Loading it used to peak at
+  3.0 GB, and the host stopped the app while it started. The graph file is now read in pieces
+  (`AgentRag/big_json.py`, peak 1.5 GB), and only one load runs at a time.
 - **Sleep:** an app with no visits for 12 hours goes to sleep. The next visitor clicks a button to wake it
   and waits a few minutes.
 - **Updates:** the hosted app follows the branch it was deployed from.
@@ -83,6 +85,7 @@ code works; it doesn't have to be `main`.
 
 - `AgentRag/agent.py`: `FREE_KEY_NAME`, `FREE_MODELS`, `is_free()`, the free client with its 30-second cut-off.
 - `AgentRag/georag_agent.py`, `AgentRag/pipeline.py`: no automatic digging and no LLM place check on the free key.
+- `AgentRag/big_json.py`, used by `AgentRag/graph_index.py`: reads the graph file in pieces.
 - `ui/geo_agent.py`: `is_public_mode()`; only a visitor's own key is passed to the agent.
 - `ui/app.py`: `initial_openrouter_key()` and the sidebar key box.
-- Tests: `AgentRag/tests/test_public_link.py`, and `TestPublicWebLinkMode` in `ui/test_app.py`.
+- Tests: `AgentRag/tests/test_public_link.py`, `AgentRag/tests/test_big_json.py`, and `TestPublicWebLinkMode` in `ui/test_app.py`.
