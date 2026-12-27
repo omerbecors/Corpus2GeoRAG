@@ -44,6 +44,8 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+To put the app online as a public link that runs on free models and can't spend the team's money, see [PUBLISH_WEB_LINK.md](PUBLISH_WEB_LINK.md).
+
 ## 1. Corpus
 
 The corpus is built from Wikipedia category trees and seed pages, then expanded through page links.

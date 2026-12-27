@@ -73,7 +73,9 @@ def query(text_prompt: str, geo_location: Optional[dict] = None,
     geo_location  None, {"type": "Point", "coordinates": [lon, lat], "radius_m": 500}
                   or {"type": "Polygon", "coordinates": [[[lon, lat], ...]]}
     chat_history  [{"query": "...", "response": <a dict query() returned earlier>}, ...]
-    api_key       your OpenRouter key; if left out, OPENROUTER_API_KEY from AgentRag/.env
+    api_key       your OpenRouter key; if left out, OPENROUTER_API_KEY from AgentRag/.env. On the public web
+                  link (OPENROUTER_FREE_API_KEY set on the server) leaving it out means the server's key, which
+                  only reaches free models: slower, and without digging deeper by itself
 
     When an answer falls short and the corpus has more about the question, the agent digs deeper in the
     same call: it takes about 10 s and the answer starts "I dug deeper for this answer ..." (P2-82).
@@ -88,10 +90,14 @@ def query(text_prompt: str, geo_location: Optional[dict] = None,
     geo = req.geo_location
     area = Area(kind=geo.type.lower(), coordinates=geo.coordinates) if geo else None
     llm = agent.get_llm(api_key)
+    # The public web link on the server's free-only key (agent.FREE_KEY_NAME): free models are slow and have
+    # a daily limit, so no digging deeper by itself and no LLM calls in the place check (about 40 for a big box).
+    free = agent.is_free(api_key)
     out = pipeline.run(req.text_prompt, get_graph(), llm, area=area,
                        history=[t.model_dump() for t in req.chat_history],
                        map_radius_m=geo.radius_m if geo else None,
-                       deep_llm=agent.get_llm(api_key, deep=True))   # when an answer falls short, it digs deeper
+                       deep_llm=agent.get_llm(api_key, deep=True),   # when an answer falls short, it digs deeper
+                       deep_dive="off" if free else "auto", llm_topic_check=not free)
     return out["result"].model_dump(mode="json", exclude_none=True)
 
 

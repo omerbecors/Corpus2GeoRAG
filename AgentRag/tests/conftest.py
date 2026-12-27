@@ -157,6 +157,7 @@ def vr6_index():
 def no_real_llm(monkeypatch):
     """Make sure no test can reach OpenRouter, even if the developer has a real .env."""
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_FREE_API_KEY", raising=False)
 
 
 @pytest.fixture(autouse=True)

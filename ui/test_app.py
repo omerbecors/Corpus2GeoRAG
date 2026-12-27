@@ -23,6 +23,7 @@ from geo_agent import MapLayer, AgentResponse, query_geo_agent, to_bounding_box
 def _isolate_openrouter_env(monkeypatch):
     """Ensure unit tests do not make live OpenRouter API calls when AgentRag/.env exists on disk."""
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_FREE_API_KEY", raising=False)
 
 
 class TestDataContracts:
@@ -6101,4 +6102,181 @@ class TestGraphWithDatesAndUITeamNotes:
         assert elapsed_ms <= 10.0, f"format_short_date exceeded latency ceiling: {elapsed_ms:.2f}ms"
 
 
+class TestPublicWebLinkMode:
+    """
+    The public web link (PUBLISH_WEB_LINK.md): free models on the server's free-only key by default.
+    The server's key never reaches a browser, and a visitor's own key stays in that visitor's session.
+    """
+
+    FREE_KEY = "sk-or-v1-server-free-key"
+    PAYING_KEY = "sk-or-v1-server-paying-key"
+    VISITOR_KEY = "sk-or-v1-visitor-own-key"
+
+    @staticmethod
+    def _fake_backend(captured):
+        def fake_backend_query(text_prompt, geo_location=None, chat_history=None, api_key=None):
+            captured["api_key"] = api_key
+            captured["calls"] = captured.get("calls", 0) + 1
+            return {
+                "answer": "Kyiv is the capital of Ukraine.",
+                "geo_locations": [
+                    {
+                        "id": "Kyiv",
+                        "label": "Kyiv",
+                        "kind": "city",
+                        "geometry": {"type": "point", "coordinates": [30.5234, 50.4501]},
+                        "sources": ["Doc-1"],
+                    }
+                ],
+                "sources": ["Doc-1"],
+            }
+        return fake_backend_query
+
+    def test_is_public_mode_follows_the_free_key(self, monkeypatch):
+        """Public mode is on exactly when the server holds a free-only key."""
+        import geo_agent
+
+        assert geo_agent.FREE_KEY_NAME == "OPENROUTER_FREE_API_KEY"
+        assert geo_agent.is_public_mode() is False
+        monkeypatch.setenv(geo_agent.FREE_KEY_NAME, "   ")
+        assert geo_agent.is_public_mode() is False
+        monkeypatch.setenv(geo_agent.FREE_KEY_NAME, self.FREE_KEY)
+        assert geo_agent.is_public_mode() is True
+
+    def test_key_box_starts_empty_on_the_public_link(self, monkeypatch):
+        """No server key, free or paying, may become the key box's value: the page can show it."""
+        import app
+
+        monkeypatch.setenv(app.FREE_KEY_NAME, self.FREE_KEY)
+        monkeypatch.setenv("OPENROUTER_API_KEY", self.PAYING_KEY)
+        monkeypatch.setattr(app.st, "secrets", {"OPENROUTER_API_KEY": self.PAYING_KEY, app.FREE_KEY_NAME: self.FREE_KEY})
+        assert app.initial_openrouter_key() == ""
+
+    def test_key_box_keeps_the_local_key_on_a_private_computer(self, monkeypatch):
+        """Without the free key nothing changes: the box starts with the computer's own key."""
+        import app
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", self.PAYING_KEY)
+        monkeypatch.setattr(app.st, "secrets", {})
+        assert app.is_public_mode() is False
+        assert app.initial_openrouter_key() == self.PAYING_KEY
+
+    def test_load_free_key_from_secrets_reaches_the_agent_environment(self, monkeypatch):
+        """A free-only key given as a Streamlit secret becomes the environment variable the agent reads."""
+        import os
+        import app
+
+        monkeypatch.setenv(app.FREE_KEY_NAME, "")   # registered, so the test's value is removed afterwards
+        monkeypatch.setattr(app.st, "secrets", {app.FREE_KEY_NAME: f"  {self.FREE_KEY}  "})
+        app.load_free_key_from_secrets()
+        assert os.environ[app.FREE_KEY_NAME] == self.FREE_KEY
+        assert app.is_public_mode() is True
+
+        # a key already in the environment is left alone, and missing secrets are not an error
+        monkeypatch.setattr(app.st, "secrets", {app.FREE_KEY_NAME: "sk-or-v1-another"})
+        app.load_free_key_from_secrets()
+        assert os.environ[app.FREE_KEY_NAME] == self.FREE_KEY
+        monkeypatch.setenv(app.FREE_KEY_NAME, "")
+        monkeypatch.setattr(app.st, "secrets", {})
+        app.load_free_key_from_secrets()
+        assert app.is_public_mode() is False
+
+    def test_persist_does_nothing_on_the_public_link(self, tmp_path, monkeypatch):
+        """One visitor's key must not become everybody's: the shared process and AgentRag/.env stay as they are."""
+        import os
+        import geo_agent
+
+        env_file = tmp_path / ".env"
+        env_file.write_text("OPENROUTER_API_KEY=sk-or-old-key\n", encoding="utf-8")
+        monkeypatch.setenv(geo_agent.FREE_KEY_NAME, self.FREE_KEY)
+        monkeypatch.setenv("OPENROUTER_API_KEY", self.PAYING_KEY)
+
+        for typed in (self.VISITOR_KEY, ""):
+            assert geo_agent.persist_openrouter_api_key(typed, update_dotenv=True, env_path=env_file) is False
+            assert os.environ["OPENROUTER_API_KEY"] == self.PAYING_KEY
+            assert os.environ[geo_agent.FREE_KEY_NAME] == self.FREE_KEY
+            assert env_file.read_text(encoding="utf-8") == "OPENROUTER_API_KEY=sk-or-old-key\n"
+
+    def test_no_visitor_key_calls_the_agent_with_no_key(self, monkeypatch):
+        """Without a visitor key the agent gets no key (it then uses its free-only key), never a server key."""
+        import geo_agent
+
+        captured = {}
+        monkeypatch.setenv(geo_agent.FREE_KEY_NAME, self.FREE_KEY)
+        monkeypatch.setenv("OPENROUTER_API_KEY", self.PAYING_KEY)
+        monkeypatch.setattr(geo_agent, "_BACKEND_AVAILABLE", True)
+        monkeypatch.setattr(geo_agent, "_backend_query", self._fake_backend(captured))
+
+        for no_key in (None, "", "   "):
+            resp = geo_agent.query_geo_agent(text_prompt="Where is Kyiv?", api_key=no_key)
+            assert resp.is_live_backend is True
+            assert captured["api_key"] is None
+        assert captured["calls"] == 3
+
+    def test_visitor_key_is_passed_to_the_agent(self, monkeypatch):
+        """A visitor's own key goes to the agent as the caller's key: the usual models, on their account."""
+        import geo_agent
+
+        captured = {}
+        monkeypatch.setenv(geo_agent.FREE_KEY_NAME, self.FREE_KEY)
+        monkeypatch.setattr(geo_agent, "_BACKEND_AVAILABLE", True)
+        monkeypatch.setattr(geo_agent, "_backend_query", self._fake_backend(captured))
+
+        resp = geo_agent.query_geo_agent(text_prompt="Where is Kyiv?", api_key=f" {self.VISITOR_KEY} ")
+        assert resp.is_live_backend is True
+        assert captured["api_key"] == self.VISITOR_KEY
+
+    def test_dispatch_with_an_empty_key_box_is_live_on_the_public_link(self, monkeypatch):
+        """An empty key box means the mock on a private computer, and the free route on the public link."""
+        import streamlit as st
+        import app
+        import geo_agent
+
+        captured = {}
+        monkeypatch.setenv(geo_agent.FREE_KEY_NAME, self.FREE_KEY)
+        monkeypatch.setattr(geo_agent, "_BACKEND_AVAILABLE", True)
+        monkeypatch.setattr(geo_agent, "_backend_query", self._fake_backend(captured))
+        st.session_state.openrouter_api_key = ""
+        st.session_state.rag_logs = []
+        st.session_state.messages = []
+        st.session_state.agent_turns = []
+
+        resp = app.dispatch_geo_query(text_prompt="Where is Kyiv?")
+        assert resp is not None and resp.is_live_backend is True
+        assert captured["api_key"] is None
+        assert st.session_state.rag_logs[-1]["is_live_backend"] is True
+
+    def test_free_route_waits_longer_for_an_answer(self, monkeypatch):
+        """Free models are slow: the free route waits 200 s, a key's route 45 s, and the setting wins over both."""
+        import geo_agent
+
+        monkeypatch.delenv("GEOAI_BACKEND_TIMEOUT", raising=False)
+        assert geo_agent.backend_timeout_seconds() == 45.0
+        assert geo_agent.backend_timeout_seconds(free_route=True) == geo_agent.FREE_ROUTE_TIMEOUT_S == 200.0
+        monkeypatch.setenv("GEOAI_BACKEND_TIMEOUT", "20")
+        assert geo_agent.backend_timeout_seconds() == geo_agent.backend_timeout_seconds(free_route=True) == 20.0
+
+    def test_sidebar_keeps_a_visitor_key_in_the_session_only(self):
+        """Static check of the sidebar: on the public link a typed key is never persisted, and the box starts from the session."""
+        from pathlib import Path
+
+        code = (Path(__file__).resolve().parent / "app.py").read_text(encoding="utf-8")
+        assert "st.session_state.openrouter_api_key = initial_openrouter_key()" in code
+        assert "False if _public_mode else persist_openrouter_api_key(cleaned_key, update_dotenv=True)" in code
+        assert "Your own OpenRouter key (optional):" in code
+        assert "LIVE GEORAG AGENT · FREE MODEL" in code
+        # the only reads of a server key from Streamlit secrets are inside the two helper functions
+        assert code.count("st.secrets[") == 2
+
+    def test_benchmark_public_mode_helpers_latency(self, monkeypatch, micro_benchmark, latency_ceiling):
+        """is_public_mode and initial_openrouter_key run on every rerun or new session: they must stay cheap."""
+        import app
+        import geo_agent
+
+        monkeypatch.setenv(geo_agent.FREE_KEY_NAME, self.FREE_KEY)
+        micro_benchmark(geo_agent.is_public_mode, iterations=200, max_mean_ms=0.05, label="is_public_mode")
+        micro_benchmark(app.initial_openrouter_key, iterations=50, max_mean_ms=0.5, label="initial_openrouter_key (public)")
+        with latency_ceiling(10.0, label="1,000 backend_timeout_seconds lookups"):
+            for _ in range(1000):
+                geo_agent.backend_timeout_seconds(free_route=True)
 

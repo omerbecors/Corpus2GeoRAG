@@ -27,10 +27,13 @@ STEPS = ["understand", "resolve", "retrieve", "evidence", "write", "result"]
 
 def run(question: str, gi: GraphIndex, llm, area: Optional[Area] = None, history: Optional[list] = None,
         map_radius_m: Optional[float] = None, until: str = "result",
-        budget_words: int = DEFAULT_BUDGET_WORDS, deep_llm=None, deep_dive: str = "auto") -> dict:
+        budget_words: int = DEFAULT_BUDGET_WORDS, deep_llm=None, deep_dive: str = "auto",
+        llm_topic_check: bool = True) -> dict:
     """Run the steps up to `until` and return each step's output by name. deep_llm writes a deeper answer
     (the app passes agent.get_llm(deep=True)); without it, llm does. When the deeper answer replaces the
-    first one, out["first"] holds the first one's "evidence", "write" and "result"."""
+    first one, out["first"] holds the first one's "evidence", "write" and "result".
+    llm_topic_check=False: the place check (topic_check.py) decides by its word rule and makes no LLM calls;
+    a big box makes about 40, too many for a free key's daily limit (P2-84)."""
     if deep_dive not in deep.DEEP_DIVE_MODES:
         raise ValueError(f"deep_dive must be one of {deep.DEEP_DIVE_MODES}, not {deep_dive!r}")
     start = time.time()
@@ -48,7 +51,8 @@ def run(question: str, gi: GraphIndex, llm, area: Optional[Area] = None, history
     if last >= 1:
         out["resolve"] = resolve(out["plan"], gi, llm=llm)
     if last >= 2:
-        out["retrieve"] = topic_check.check(out["plan"], retrieve(out["plan"], out["resolve"], gi), gi, llm)
+        out["retrieve"] = topic_check.check(out["plan"], retrieve(out["plan"], out["resolve"], gi), gi,
+                                            llm if llm_topic_check else None)
     if last >= 3:
         out["evidence"] = build_evidence(out["plan"], out["retrieve"], gi, budget_words=budget_words)
     if last >= 4:

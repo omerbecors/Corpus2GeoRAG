@@ -241,6 +241,63 @@ persist_openrouter_api_key = getattr(
     lambda api_key, update_dotenv=True, env_path=None: False,
 )
 AgentError = getattr(geo_agent, "AgentError", RuntimeError)
+# The public web link (PUBLISH_WEB_LINK.md in the repo root): free models on the server's free-only key by
+# default, and a visitor's own key only inside that visitor's session.
+is_public_mode = getattr(geo_agent, "is_public_mode", lambda: False)
+FREE_KEY_NAME = getattr(geo_agent, "FREE_KEY_NAME", "OPENROUTER_FREE_API_KEY")
+
+
+def load_free_key_from_secrets() -> None:
+    """
+    Public web link: make the host's free-only key (a Streamlit secret) visible to the agent as an
+    environment variable. Server side only: it is never put in session state or in a widget.
+    """
+    import os
+    if (os.environ.get(FREE_KEY_NAME) or "").strip():
+        return
+    try:
+        if FREE_KEY_NAME in st.secrets:
+            value = str(st.secrets[FREE_KEY_NAME]).strip()
+            if value:
+                os.environ[FREE_KEY_NAME] = value
+    except Exception:
+        # Streamlit raises StreamlitSecretNotFoundError when no secrets.toml exists
+        pass
+
+
+def initial_openrouter_key() -> str:
+    """
+    The key a new session's sidebar box starts with.
+
+    On a private computer: the key from the environment, AgentRag/.env or Streamlit secrets.
+    On the public web link: always empty, so the server's key never reaches a visitor's browser
+    (a password box sends its value to the page, and has a "show" button).
+    """
+    import os
+    load_free_key_from_secrets()
+    if is_public_mode():
+        return ""
+    default_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not default_key:
+        try:
+            _env_file = get_agent_env_path()
+            if _env_file is not None and _env_file.is_file():
+                for _ln in _env_file.read_text(encoding="utf-8-sig").splitlines():
+                    _k, _, _v = _ln.partition("=")
+                    if _k.strip() == "OPENROUTER_API_KEY":
+                        default_key = _v.strip().strip("'\"")
+                        if default_key:
+                            os.environ["OPENROUTER_API_KEY"] = default_key
+                        break
+        except Exception:
+            pass
+    try:
+        if "OPENROUTER_API_KEY" in st.secrets:
+            default_key = st.secrets["OPENROUTER_API_KEY"]
+    except Exception:
+        # Streamlit raises StreamlitSecretNotFoundError when no secrets.toml exists
+        pass
+    return default_key
 
 def _is_drawing_corner_release(
     coord: Tuple[float, float],
@@ -319,7 +376,8 @@ def dispatch_geo_query(
     has_key_state = "openrouter_api_key" in st.session_state
     raw_key = st.session_state.get("openrouter_api_key")
     api_key = (raw_key.strip() if isinstance(raw_key, str) else raw_key) or None
-    force_mock = bool(has_key_state and not api_key)
+    public_mode = is_public_mode()   # no key on the public web link: free models, not the mock
+    force_mock = bool(has_key_state and not api_key and not public_mode)
     agent_turns = st.session_state.get("agent_turns", [])
     raw_request_payload = _build_raw_request_payload(
         text_prompt=text_prompt,
@@ -403,7 +461,7 @@ def dispatch_geo_query(
             "timestamp": timestamp_str,
             "latency_ms": latency_ms,
             "status": "ERROR",
-            "is_live_backend": bool(api_key),
+            "is_live_backend": bool(api_key) or public_mode,
             "query_summary": text_prompt or ("BBox Recon" if bounding_box else ("Point Recon" if selected_point else "Recon Scan")),
             "raw_request": raw_request_payload,
             "raw_response": None,
@@ -429,7 +487,7 @@ def dispatch_geo_query(
             "timestamp": timestamp_str,
             "latency_ms": latency_ms,
             "status": "ERROR",
-            "is_live_backend": bool(api_key),
+            "is_live_backend": bool(api_key) or public_mode,
             "query_summary": text_prompt or ("BBox Recon" if bounding_box else ("Point Recon" if selected_point else "Recon Scan")),
             "raw_request": raw_request_payload,
             "raw_response": None,
@@ -6640,29 +6698,9 @@ if "keep_previous_layers" not in st.session_state:
     st.session_state.keep_previous_layers = False
 
 if "openrouter_api_key" not in st.session_state:
-    # Initial load from st.secrets, environment variable, or AgentRag/.env if available
-    import os
-    default_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    if not default_key:
-        try:
-            _env_file = get_agent_env_path()
-            if _env_file is not None and _env_file.is_file():
-                for _ln in _env_file.read_text(encoding="utf-8-sig").splitlines():
-                    _k, _, _v = _ln.partition("=")
-                    if _k.strip() == "OPENROUTER_API_KEY":
-                        default_key = _v.strip().strip("'\"")
-                        if default_key:
-                            os.environ["OPENROUTER_API_KEY"] = default_key
-                        break
-        except Exception:
-            pass
-    try:
-        if "OPENROUTER_API_KEY" in st.secrets:
-            default_key = st.secrets["OPENROUTER_API_KEY"]
-    except Exception:
-        # Streamlit raises StreamlitSecretNotFoundError when no secrets.toml exists
-        pass
-    st.session_state.openrouter_api_key = default_key
+    # Initial load from st.secrets, environment variable, or AgentRag/.env if available;
+    # always empty on the public web link
+    st.session_state.openrouter_api_key = initial_openrouter_key()
 
 if "agent_turns" not in st.session_state:
     # List of prior conversational turns formatted for the backend agent
@@ -6938,23 +6976,35 @@ with st.sidebar:
 
     # Agent Connection Credentials & Mode HUD Indicator
     st.subheader("Agent Connection")
+    _public_mode = is_public_mode()
     api_key_input = st.text_input(
-        "OpenRouter API Key:",
+        "Your own OpenRouter key (optional):" if _public_mode else "OpenRouter API Key:",
         type="password",
         value=st.session_state.get("openrouter_api_key", ""),
-        help="Enter your OpenRouter key (https://openrouter.ai/keys) to connect to the live backend agent. Changes are automatically saved to AgentRag/.env for RUN_GEORAG.bat. Leave blank for offline mock mode.",
+        help=(
+            "Without a key the agent answers with free models: slower, and limited to a number of questions a day for all visitors together. "
+            "Paste your own OpenRouter key (https://openrouter.ai/keys) for fast answers on your own account. "
+            "The key is used for your questions only and is not saved."
+        ) if _public_mode else "Enter your OpenRouter key (https://openrouter.ai/keys) to connect to the live backend agent. Changes are automatically saved to AgentRag/.env for RUN_GEORAG.bat. Leave blank for offline mock mode.",
         key="openrouter_key_input"
     )
     if api_key_input != st.session_state.get("openrouter_api_key", ""):
         cleaned_key = api_key_input.strip()
         st.session_state.openrouter_api_key = cleaned_key
-        st.session_state.api_key_env_synced = persist_openrouter_api_key(cleaned_key, update_dotenv=True)
+        # Public web link: the key stays in this visitor's session. The process and AgentRag/.env are shared
+        # by all visitors and are not touched.
+        st.session_state.api_key_env_synced = False if _public_mode else persist_openrouter_api_key(cleaned_key, update_dotenv=True)
         st.rerun()
 
     if st.session_state.get("openrouter_api_key"):
         st.markdown("<div class='geo-badge' style='background:rgba(0,229,255,0.18); color:#00e5ff;'>🟢 LIVE GEORAG AGENT</div>", unsafe_allow_html=True)
-        if get_agent_env_path() is not None:
+        if _public_mode:
+            st.caption("🔒 Your key: used for your questions only, not saved")
+        elif get_agent_env_path() is not None:
             st.caption("🔒 Key active & synced with `AgentRag/.env`")
+    elif _public_mode:
+        st.markdown("<div class='geo-badge' style='background:rgba(0,229,255,0.18); color:#00e5ff;'>🟢 LIVE GEORAG AGENT · FREE MODEL</div>", unsafe_allow_html=True)
+        st.caption("Free model: an answer can take a minute or two. For fast answers, paste your own OpenRouter key (`sk-or-...`) above.")
     else:
         st.markdown("<div class='geo-badge' style='background:rgba(255,193,7,0.15); color:#ffc107;'>🟡 OFFLINE SIMULATION (MOCK)</div>", unsafe_allow_html=True)
         st.caption("Paste an OpenRouter key (`sk-or-...`) above to enable live RAG.")

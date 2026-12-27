@@ -48,6 +48,9 @@ __all__ = [
     "get_active_graph_label",
     "format_short_date",
     "persist_openrouter_api_key",
+    "FREE_KEY_NAME",
+    "is_public_mode",
+    "backend_timeout_seconds",
     "format_evidence_popup_html",
     "query_geo_agent",
     "AgentError",
@@ -214,6 +217,34 @@ class AgentResponse:
 # 2. Bounding Box & Source Utilities
 # ==============================================================================
 
+# The public web link (PUBLISH_WEB_LINK.md in the repo root): the hosting server keeps a free-only
+# OpenRouter key under this name. AgentRag/agent.py reads the same name and sends that key to free models only.
+FREE_KEY_NAME = "OPENROUTER_FREE_API_KEY"
+
+
+FREE_ROUTE_TIMEOUT_S = 200.0
+
+
+def backend_timeout_seconds(free_route: bool = False) -> float:
+    """
+    Seconds to wait for the agent's answer: GEOAI_BACKEND_TIMEOUT when set, else 45, or 200 on the free
+    route (a free model's call is given up after 30 s and asked up to three times; a question makes up to two calls).
+    """
+    default = FREE_ROUTE_TIMEOUT_S if free_route else 45.0
+    return float(os.environ.get("GEOAI_BACKEND_TIMEOUT", str(default)))
+
+
+def is_public_mode() -> bool:
+    """
+    True when the app runs as the public web link: the server holds a free-only OpenRouter key
+    (OPENROUTER_FREE_API_KEY).
+
+    In public mode the server's key never reaches a browser, a visitor's own key stays in that visitor's
+    session, and a question without a visitor key is answered by free models.
+    """
+    return bool((os.environ.get(FREE_KEY_NAME) or "").strip())
+
+
 def get_agent_env_path() -> Optional[Path]:
     """
     Locate the AgentRag/.env file used by RUN_GEORAG.bat / AgentRag/launch.py.
@@ -344,7 +375,12 @@ def persist_openrouter_api_key(
     When api_key is empty/None, removes OPENROUTER_API_KEY from os.environ (and from AgentRag/.env
     if update_dotenv is True) so the app cleanly enters Offline Simulation (Mock) mode.
     Returns True if AgentRag/.env was updated on disk, False otherwise.
+
+    On the public web link (is_public_mode) it does nothing: the process and its files are shared by every
+    visitor, so one visitor's key must not become everybody's.
     """
+    if is_public_mode():
+        return False
     cleaned = (api_key or "").strip().strip("'\"")
     key_name = "OPENROUTER_API_KEY"
 
@@ -1106,11 +1142,15 @@ def query_geo_agent(
     and the backend agent is available, this routes to the real LangChain/OpenRouter
     GeoRAG agent. Otherwise, it seamlessly delegates to the built-in deterministic
     mock engine.
+
+    On the public web link (is_public_mode) only a visitor's own key is passed on. Without one the
+    agent is called with no key and uses the server's free-only key by itself, on free models.
     """
-    effective_key = api_key or os.environ.get("OPENROUTER_API_KEY")
+    public = is_public_mode()
+    effective_key = (api_key or "").strip() or (None if public else os.environ.get("OPENROUTER_API_KEY"))
 
     # If backend agent is available and API key is present, invoke live agent
-    if _BACKEND_AVAILABLE and effective_key and not force_mock:
+    if _BACKEND_AVAILABLE and (effective_key or public) and not force_mock:
         has_text = bool(text_prompt and text_prompt.strip())
         if bounding_box and len(bounding_box) == 2:
             selected_point = None
@@ -1146,7 +1186,7 @@ def query_geo_agent(
         turns = agent_turns if isinstance(agent_turns, list) else []
 
         # 4. Invoke backend query with configurable timeout boundary
-        timeout_sec = float(os.environ.get("GEOAI_BACKEND_TIMEOUT", "45.0"))
+        timeout_sec = backend_timeout_seconds(free_route=public and not effective_key)
         try:
             if timeout_sec > 0:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
